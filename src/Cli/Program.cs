@@ -1,44 +1,43 @@
-﻿using Core;
-using System.Text.Json;
+using Core.Dto;
+using Core.Import;
 
-Console.OutputEncoding = System.Text.Encoding.UTF8;
+string path = args.Length > 0 ? args[0] : Path.Combine("data", "sample.csv");
 
-EnvironmentReport report = EnvironmentInfo.Collect();
-
-var appInfo = new
+if (!File.Exists(path))
 {
-    Title = "CrossApp — практикум з крос-платформного програмування",
-    Student = "Юрій Лящук, група ФЕІ-35",
-    OSDescription = report.OsDescription,
-    ProcessArchitecture = report.ProcessArchitecture,
-    Runtime = report.FrameworkDescription,
-    DetectedRid = report.DetectedRid,
-    ReportedRid = report.ReportedRid,
-    AppDirectory = report.BaseDirectory,
-    BuildNote = report.BuildNote,
-    Domain = "Замовлення (клієнти, товари, замовлення, рядки замовлення)"
+    Console.WriteLine($"Файл не знайдено: {Path.GetFullPath(path)}");
+    return 1;
+}
+
+string extension = Path.GetExtension(path).ToLowerInvariant();
+ImportResult<EntityDto> result = extension switch
+{
+    ".csv" => DomainCsvImporter.Load(path),
+    ".json" => DomainJsonImporter.Load(path),
+    _ => new ImportResult<EntityDto>([], [$"Непідтримуваний формат файлу: {extension}"])
 };
 
-if (args.Contains("--json"))
+int totalProcessed = result.Items.Count + result.Errors.Count;
+int accepted = result.Items.Count;
+int skipped = result.Errors.Count;
+double errorRate = totalProcessed > 0 ? (double)skipped / totalProcessed * 100 : 0;
+
+Console.WriteLine($"Статистика: Усього {totalProcessed} | Прийнято {accepted} | Пропущено {skipped} | % помилок {errorRate:F1}%");
+Console.WriteLine($"\nЗавантажено записів: {accepted}");
+
+foreach (var item in result.Items.Take(5))
 {
-    var jsonOptions = new JsonSerializerOptions 
-    { 
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping 
-    };
-    Console.WriteLine(JsonSerializer.Serialize(appInfo, jsonOptions));
+    if (item is ProductDto p)
+        Console.WriteLine($"  [Товар]  {p.Id,-6} {p.Name,-20} {p.Price,8:F2}");
+    else if (item is CustomerDto c)
+        Console.WriteLine($"  [Клієнт] {c.Id,-6} {c.Name,-20} {c.Email ?? "немає",-20}");
 }
-else
+
+if (skipped > 0)
 {
-    Console.WriteLine(appInfo.Title);
-    Console.WriteLine($"Студент: {appInfo.Student}");
-    Console.WriteLine(new string('-', 52));
-    Console.WriteLine($"OC               : {appInfo.OSDescription}");
-    Console.WriteLine($"Runtime          : {appInfo.Runtime}");
-    Console.WriteLine($"Архітектура      : {appInfo.ProcessArchitecture}");
-    Console.WriteLine($"RID (визначено)  : {appInfo.DetectedRid}");
-    Console.WriteLine($"RID (від .NET)   : {appInfo.ReportedRid}");
-    Console.WriteLine($"Каталог          : {appInfo.AppDirectory}");
-    Console.WriteLine($"Додатково        : {appInfo.BuildNote}");
-    Console.WriteLine(new string('-', 52));
-    Console.WriteLine($"Предметна область: {appInfo.Domain}");
+    Console.WriteLine($"\nПропущено рядків: {skipped}");
+    foreach (string e in result.Errors)
+        Console.WriteLine($"  ! {e}");
 }
+
+return 0;

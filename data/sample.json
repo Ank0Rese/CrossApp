@@ -1,0 +1,4 @@
+[
+  { "$type": "product", "Id": "P-010", "Name": "Планшет", "Price": 450.00 },
+  { "$type": "customer", "Id": "C-011", "Name": "Іван Мазепа" }
+]

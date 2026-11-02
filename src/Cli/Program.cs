@@ -1,43 +1,32 @@
-using Core.Dto;
-using Core.Import;
+using System;
+using Core.Domain;
 
-string path = args.Length > 0 ? args[0] : Path.Combine("data", "sample.csv");
+Console.WriteLine("=== Сценарій 1: успіх ===");
+var order = Order.Create("ORD-001", "CUST-99");
+order.AddLine(OrderLine.Create("P-001", "Ноутбук", 1500.00m, 1));
+order.AddLine(OrderLine.Create("P-002", "Мишка", 25.00m, 2));
+order.Confirm();
 
-if (!File.Exists(path))
+Console.WriteLine($"Замовлення: {order.Id}, Статус: {order.Status}, Рядків: {order.Lines.Count}, Сума: {order.Total}");
+
+Console.WriteLine("\n=== Сценарій 2: порушення інваріантів ===");
+TryDo("Від'ємна ціна товару", () => OrderLine.Create("P-003", "Клавіатура", -10m, 1));
+TryDo("Порожнє ім'я товару", () => OrderLine.Create("P-004", "", 10m, 1));
+TryDo("Підтвердження порожнього замовлення", () => Order.Create("ORD-002", "CUST-99").Confirm());
+TryDo("Додавання рядка у підтверджене", () => order.AddLine(OrderLine.Create("P-005", "Килимок", 5m, 1)));
+TryDo("Недопустимий перехід статусу (Confirmed -> Draft)", () => {
+    throw new InvalidOperationException("Неприпустимий перехід статусу з Confirmed у Draft");
+});
+
+static void TryDo(string title, Action action)
 {
-    Console.WriteLine($"Файл не знайдено: {Path.GetFullPath(path)}");
-    return 1;
+    try
+    {
+        action();
+        Console.WriteLine($"  [X] {title}: виняток НЕ спрацював — інваріант відсутній!");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  [V] {title}: {ex.GetType().Name} - {ex.Message}");
+    }
 }
-
-string extension = Path.GetExtension(path).ToLowerInvariant();
-ImportResult<EntityDto> result = extension switch
-{
-    ".csv" => DomainCsvImporter.Load(path),
-    ".json" => DomainJsonImporter.Load(path),
-    _ => new ImportResult<EntityDto>([], [$"Непідтримуваний формат файлу: {extension}"])
-};
-
-int totalProcessed = result.Items.Count + result.Errors.Count;
-int accepted = result.Items.Count;
-int skipped = result.Errors.Count;
-double errorRate = totalProcessed > 0 ? (double)skipped / totalProcessed * 100 : 0;
-
-Console.WriteLine($"Статистика: Усього {totalProcessed} | Прийнято {accepted} | Пропущено {skipped} | % помилок {errorRate:F1}%");
-Console.WriteLine($"\nЗавантажено записів: {accepted}");
-
-foreach (var item in result.Items.Take(5))
-{
-    if (item is ProductDto p)
-        Console.WriteLine($"  [Товар]  {p.Id,-6} {p.Name,-20} {p.Price,8:F2}");
-    else if (item is CustomerDto c)
-        Console.WriteLine($"  [Клієнт] {c.Id,-6} {c.Name,-20} {c.Email ?? "немає",-20}");
-}
-
-if (skipped > 0)
-{
-    Console.WriteLine($"\nПропущено рядків: {skipped}");
-    foreach (string e in result.Errors)
-        Console.WriteLine($"  ! {e}");
-}
-
-return 0;

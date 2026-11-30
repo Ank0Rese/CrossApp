@@ -12,7 +12,7 @@ public sealed class Order
     public string Id { get; }
     public string CustomerId { get; }
     public OrderStatus Status { get; private set; }
-    
+
     public IReadOnlyList<OrderLine> Lines => _lines.AsReadOnly();
     public decimal Total => _lines.Sum(l => l.Price * l.Quantity);
 
@@ -35,9 +35,11 @@ public sealed class Order
 
     public void AddLine(OrderLine line)
     {
+        ArgumentNullException.ThrowIfNull(line);
+
         if (Status != OrderStatus.Draft)
             throw new InvalidOperationException($"Замовлення {Id} вже підтверджене або скасоване, рядки додавати не можна");
-        
+
         _lines.Add(line);
     }
 
@@ -45,7 +47,7 @@ public sealed class Order
     {
         if (_lines.Count == 0)
             throw new InvalidOperationException($"Не можна підтвердити порожнє замовлення {Id}");
-            
+
         ChangeStatus(OrderStatus.Confirmed);
     }
 
@@ -66,9 +68,23 @@ public sealed class Order
 
     public static Order FromDto(OrderDto dto)
     {
-        var order = new Order(dto.Id, dto.CustomerId, Enum.Parse<OrderStatus>(dto.Status));
-        foreach (var lineDto in dto.Lines)
-            order._lines.Add(OrderLine.FromDto(lineDto));
+        ArgumentNullException.ThrowIfNull(dto);
+
+        if (!Enum.TryParse<OrderStatus>(dto.Status, ignoreCase: true, out var status))
+            throw new ArgumentException($"Невідомий статус замовлення: '{dto.Status}'", nameof(dto));
+
+        var order = Create(dto.Id, dto.CustomerId);
+        foreach (var lineDto in dto.Lines ?? [])
+            order.AddLine(OrderLine.FromDto(lineDto));
+
+        if (status == OrderStatus.Confirmed)
+            order.Confirm();
+        else if (status == OrderStatus.Cancelled)
+            order.Cancel();
+
         return order;
     }
+
+    public override string ToString() =>
+        $"{Id,-12} | Клієнт: {CustomerId,-8} | Статус: {Status,-9} | Позицій: {_lines.Count,2} | Сума: {Total,9:F2}";
 }

@@ -78,3 +78,17 @@ Trimming видаляє класи та методи, які явно не ви�
 
 ## Відповідь на Додаткове завдання 2:
 Інваріант, що охоплює дві сутності (наприклад, обмеження кількості відкритих замовлень для клієнта), не перевіряється в межах однієї сутності. Доменна сутність не володіє глобальним контекстом або доступом до бази даних. Такі правила реалізуються у Доменних сервісах, які перевіряють стан через сховище перед викликом фабричного методу.
+
+## Сервісний шар і сховища (lab05)
+* **Інтерфейс сховища:** `IOrderStore` (`src/Core/Abstractions/IOrderStore.cs`)
+* **Реалізації сховища:**
+  * `InMemoryOrderStore` — зберігання у пам'яті (`Dictionary<string, Order>`) з початковими даними `SampleData.Orders()`
+  * `FileOrderStore` — файлове JSON-сховище (`data/orders.json`) через `OrderDto`
+  * `CachingOrderStore` — декоратор кешування поверх будь-якого `IOrderStore` (вмикається прапорцем `--cache`)
+* **Сервіс:** `OrderService` (`src/Core/Services/OrderService.cs`)
+* **Composition Root:** `StoreFactory.Create(args)` та `Program.cs` у `src/Cli`
+
+Запуск:
+* `dotnet run --project src/Cli` — режим у пам'яті (`InMemoryOrderStore`)
+* `dotnet run --project src/Cli -- --file` — файловий режим (`FileOrderStore`)
+* `dotnet run --project src/Cli -- --file --cache` — файловий режим із декоратором кешу (`CachingOrderStore`)

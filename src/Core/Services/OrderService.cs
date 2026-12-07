@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Core.Abstractions;
 using Core.Domain;
 using Core.Events;
@@ -33,7 +35,7 @@ public sealed class OrderService(IOrderStore store, INotificationSink? sink = nu
     public void AddLine(string orderId, string productId, string name, decimal price, int quantity)
     {
         var order = _store.GetById(orderId)
-            ?? throw new InvalidOperationException($"Немає замовлення з id={orderId}.");
+            ?? throw new DomainException($"Немає замовлення з id={orderId}.");
 
         var line = OrderLine.Create(productId, name, price, quantity);
         order.AddLine(line);
@@ -44,7 +46,7 @@ public sealed class OrderService(IOrderStore store, INotificationSink? sink = nu
     public void Confirm(string orderId)
     {
         var order = _store.GetById(orderId)
-            ?? throw new InvalidOperationException($"Немає замовлення з id={orderId}.");
+            ?? throw new DomainException($"Немає замовлення з id={orderId}.");
 
         order.Confirm();
         _store.Update(order);
@@ -54,11 +56,82 @@ public sealed class OrderService(IOrderStore store, INotificationSink? sink = nu
     public void Cancel(string orderId)
     {
         var order = _store.GetById(orderId)
-            ?? throw new InvalidOperationException($"Немає замовлення з id={orderId}.");
+            ?? throw new DomainException($"Немає замовлення з id={orderId}.");
 
         order.Cancel();
         _store.Update(order);
         OnChanged(order, OrderChangeKind.OrderCancelled);
+    }
+
+    public async Task<int> ImportAsync(
+        IOrderImporter importer,
+        string path,
+        CancellationToken ct = default,
+        IProgress<int>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(importer);
+        ct.ThrowIfCancellationRequested();
+
+        var items = await importer.LoadAsync(path, ct);
+        int added = 0;
+        int total = items.Count;
+        int lastPercent = -1;
+
+        for (int i = 0; i < total; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var item = items[i];
+            if (_store.GetById(item.Id) is null)
+            {
+                _store.Add(item);
+                OnChanged(item, OrderChangeKind.OrderCreated);
+                added++;
+            }
+
+            int percent = (int)((i + 1) * 100L / total);
+            if (percent != lastPercent)
+            {
+                progress?.Report(percent);
+                lastPercent = percent;
+            }
+        }
+
+        if (total == 0)
+            progress?.Report(100);
+
+        return added;
+    }
+
+    // Додаткове 1 + 3: потоковий імпорт через await foreach
+    public async Task<int> ImportStreamAsync(
+        IOrderImporter importer,
+        string path,
+        CancellationToken ct = default,
+        IProgress<int>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(importer);
+        ct.ThrowIfCancellationRequested();
+
+        int added = 0;
+        int processed = 0;
+
+        await foreach (var item in importer.LoadStreamAsync(path, ct).WithCancellation(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            processed++;
+
+            if (_store.GetById(item.Id) is null)
+            {
+                _store.Add(item);
+                OnChanged(item, OrderChangeKind.OrderCreated);
+                added++;
+            }
+
+            progress?.Report(processed);
+        }
+
+        return added;
     }
 
     public IReadOnlyList<Order> All() => _store.List();

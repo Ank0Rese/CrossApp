@@ -104,3 +104,15 @@ Trimming видаляє класи та методи, які явно не ви�
 * **Відкладене виконання:** метод `QueryExpensiveDeferred` повертає `IEnumerable<Order>` через `Where`, тому на момент оголошення змінної `query` перебір колекції ще не відбувається. Кожен виклик `query.Count()` заново проходить актуальний список `source`: після додавання `ORD-TMP` результат збільшується на 1, а після `source.Clear()` падає до 0. Виклик `query.ToList()` матеріалізує результат у незалежний знімок `snapshot`, який більше не змінюється.
 * **Порівняння синтаксису (`ByStatus` vs `ByStatusQuerySyntax`):** методний синтаксис краще читається зліва направо для лінійних ланцюжків (`Where` -> `OrderBy` -> `Take` -> `Select`), тоді як синтаксис запитів (`from ... group ... into ... let ...`) наочніший у групуваннях із проміжними змінними (`let total = ...`).
 * **Підкоманди:** `dotnet run --project src/Cli -- <команда>`, де `<команда>`: `report-top`, `report-top-orders`, `report-expensive`, `report-groups`, `report-groups-query`, `report-sum`, `report-join`, `report-demo`, `report-bench`.
+
+## Асинхронний імпорт, скасування, доменні винятки та тести (lab08)
+* **Асинхронність і скасування:** `IOrderImporter` (`JsonOrderImporter`) виконує асинхронне читання через `FileStream(..., useAsync: true)`, `JsonSerializer.DeserializeAsync` та потоковий `DeserializeAsyncEnumerable` (`IAsyncEnumerable<Order>` з `[EnumeratorCancellation]`). `OrderService.ImportAsync` і `ImportStreamAsync` підтримують `CancellationToken` та `IProgress<int>`.
+* **Винятки:** бізнес-правила кидають `DomainException`, перевірки параметрів — `ArgumentException`/`ArgumentOutOfRangeException`, скасування — `OperationCanceledException` (обробляється окремим `catch` із розрізненням `Ctrl+C` та таймауту через `CreateLinkedTokenSource`).
+* **Запуск тестів і покриття:**
+  * `dotnet test`
+  * `dotnet test --collect:"XPlat Code Coverage"` (непокриті частини `Core` — допоміжний генератор `SampleData`, бенчмарк `BenchmarkMidToList` та старий CSV-імпортер, що прийнятно, оскільки критична бізнес-логіка, події, звіти й асинхронний імпорт покриті тестами).
+* **Перевірка імпорту та скасування:**
+  * `dotnet run --project src/Cli -- import`
+  * `dotnet run --project src/Cli -- import-stream`
+  * `dotnet run --project src/Cli -- import-timeout`
+  * `dotnet run --project src/Cli -- import-bad`

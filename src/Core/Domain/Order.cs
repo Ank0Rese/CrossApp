@@ -38,7 +38,7 @@ public sealed class Order
         ArgumentNullException.ThrowIfNull(line);
 
         if (Status != OrderStatus.Draft)
-            throw new InvalidOperationException($"Замовлення {Id} вже підтверджене або скасоване, рядки додавати не можна");
+            throw new DomainException($"Замовлення {Id} вже підтверджене або скасоване, рядки додавати не можна");
 
         _lines.Add(line);
     }
@@ -46,7 +46,7 @@ public sealed class Order
     public void Confirm()
     {
         if (_lines.Count == 0)
-            throw new InvalidOperationException($"Не можна підтвердити порожнє замовлення {Id}");
+            throw new DomainException($"Не можна підтвердити порожнє замовлення {Id}");
 
         ChangeStatus(OrderStatus.Confirmed);
     }
@@ -60,7 +60,7 @@ public sealed class Order
             (OrderStatus.Draft, OrderStatus.Confirmed) => newStatus,
             (OrderStatus.Draft, OrderStatus.Cancelled) => newStatus,
             (OrderStatus.Confirmed, OrderStatus.Cancelled) => newStatus,
-            _ => throw new InvalidOperationException($"Неприпустимий перехід статусу з {Status} у {newStatus}")
+            _ => throw new DomainException($"Неприпустимий перехід статусу з {Status} у {newStatus}")
         };
     }
 

@@ -1,99 +1,101 @@
 ﻿using System;
-using System.IO;
+using System.Collections.Generic;
+using System.Linq;
 using Cli;
-using Cli.Sinks;
+using Core;
 using Core.Abstractions;
 using Core.Domain;
-using Core.Events;
-using Core.Import;
+using Core.Reports;
 using Core.Services;
-using Core.Storage;
 
 IOrderStore store = StoreFactory.Create(args);
 var service = new OrderService(store);
+var items = service.All();
 
-string logPath = Path.Combine(AppContext.BaseDirectory, "logs", "app.log");
-Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+string command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "report-top";
+Console.WriteLine($"Сховище: {store.GetType().Name} | Команда: {command}\n");
 
-void OnOrderChanged(object? sender, OrderChangedEventArgs e)
+switch (command)
 {
-    string line = $"{e.At:HH:mm:ss} {e.Kind,-14} {e.OrderId} позицій: {e.LinesCount,2} -> сума: {e.Total:F2}";
-    Console.WriteLine(line);
-    try
-    {
-        File.AppendAllText(logPath, line + Environment.NewLine);
-    }
-    catch (IOException ex)
-    {
-        Console.WriteLine($"  [Помилка логування] {ex.Message}");
-    }
+    case "report-top":
+        Console.WriteLine("=== Топ-5 клієнтів за сумою ===");
+        foreach (var c in ReportService.TopCustomersByTotal(items, 5))
+            Console.WriteLine($"  {c.CustomerId,-10} замовлень: {c.OrdersCount,2}  сума: {c.TotalAmount,10:F2}");
+        break;
+
+    case "report-top-orders":
+        Console.WriteLine("=== Топ-5 замовлень за сумою ===");
+        PrintOrders(ReportService.TopOrdersByTotal(items, 5));
+        break;
+
+    case "report-expensive":
+        Console.WriteLine("=== Замовлення дорожчі за 3000 ===");
+        PrintOrders(ReportService.ExpensiveOrders(items, 3000m));
+        break;
+
+    case "report-groups":
+        Console.WriteLine("=== Групування за статусом (методний синтаксис) ===");
+        PrintGroups(ReportService.ByStatus(items));
+        break;
+
+    case "report-groups-query":
+        Console.WriteLine("=== Групування за статусом (синтаксис запитів) ===");
+        PrintGroups(ReportService.ByStatusQuerySyntax(items));
+        break;
+
+    case "report-sum":
+        Console.WriteLine("=== Підсумки за замовленнями ===");
+        var t = ReportService.Totals(items);
+        Console.WriteLine($"  замовлень: {t.Count}, всього: {t.Total:F2}, середній чек: {t.Average:F2}, макс: {t.Max:F2}");
+        var empty = ReportService.Totals([]);
+        Console.WriteLine($"  порожнє джерело -> замовлень: {empty.Count}, всього: {empty.Total:F2}, середній чек: {empty.Average:F2}, макс: {empty.Max:F2}");
+        break;
+
+    case "report-join":
+        Console.WriteLine("=== GroupJoin: клієнти × замовлення ===");
+        foreach (var row in ReportService.CustomersWithOrders(SampleData.Customers(), items))
+            Console.WriteLine($"  {row.CustomerId,-10} {row.CustomerName,-20} замовлень: {row.OrdersCount,2}  сума: {row.TotalAmount,10:F2}");
+        break;
+
+    case "report-demo":
+        Console.WriteLine("=== Демо відкладеного виконання LINQ ===");
+        var source = items.ToList();
+        var query = ReportService.QueryExpensiveDeferred(source, 3000m);
+        Console.WriteLine($"  Дорогих (>= 3000) до змін джерела:    {query.Count()}");
+
+        var extra = Order.Create("ORD-TMP", "CUST-999");
+        extra.AddLine(OrderLine.Create("SKU-TMP", "Серверний блок", 5500m, 1));
+        source.Add(extra);
+        Console.WriteLine($"  Дорогих (>= 3000) після source.Add:   {query.Count()}");
+
+        var snapshot = query.ToList();
+        source.Clear();
+        Console.WriteLine($"  У матеріалізованому знімку (ToList):  {snapshot.Count}");
+        Console.WriteLine($"  У відкладеному запиті після Clear():  {query.Count()}");
+        break;
+
+    case "report-bench":
+        Console.WriteLine("=== Бенчмарк Stopwatch на 100 000 записів ===");
+        var bench = ReportService.BenchmarkMidToList(100_000);
+        Console.WriteLine($"  Відібрано записів:            {bench.MatchedCount}");
+        Console.WriteLine($"  Без проміжного ToList():      {bench.WithoutMidToListMs:F2} мс");
+        Console.WriteLine($"  Із проміжними ToList():       {bench.WithMidToListMs:F2} мс");
+        break;
+
+    default:
+        Console.WriteLine("Доступні підкоманди:");
+        Console.WriteLine("  report-top | report-top-orders | report-expensive | report-groups | report-groups-query | report-sum | report-join | report-demo | report-bench");
+        break;
 }
 
-int changes = 0;
-service.Changed += OnOrderChanged;
-service.Changed += (_, _) => changes++;
-
-Console.WriteLine($"Сховище: {store.GetType().Name}");
-Console.WriteLine($"Лог-файл: {logPath}\n");
-
-Console.WriteLine("=== Операції з активними підписниками ===");
-Order created = service.CreateOrder("CUST-101");
-service.AddLine(created.Id, "SKU-101", "Кабель UTP cat6", 25.50m, 20);
-service.AddLine(created.Id, "SKU-102", "Конектор RJ-45", 4.00m, 50);
-Console.WriteLine($"Подій отримано: {changes}");
-
-Console.WriteLine("\n=== Відписка OnOrderChanged (-=) і тиха операція ===");
-service.Changed -= OnOrderChanged;
-service.Confirm(created.Id);
-Console.WriteLine($"Статус після Confirm: {service.Find(created.Id)?.Status}");
-Console.WriteLine($"Подій отримано (лише лямбда-лічильник): {changes}");
-
-Console.WriteLine("\n=== Сценарій відмови (події не виникають) ===");
-int beforeFailures = changes;
-TryDo("від'ємна ціна", () => service.AddLine(created.Id, "SKU-ERR", "Брак", -10m, 1));
-TryDo("неіснуючий id", () => service.Confirm("ORD-MISSING"));
-TryDo("додавання рядка у підтверджене замовлення", () =>
-    service.AddLine(created.Id, "SKU-103", "Миша", 450m, 1));
-Console.WriteLine($"Подій до відмов: {beforeFailures}, після відмов: {changes}");
-
-Console.WriteLine("\n=== Делегат Func<Order, bool>: FindAll (сума >= 3000) ===");
-foreach (var o in service.FindAll(o => o.Total >= 3000m))
-    Console.WriteLine($"  {o}");
-
-Console.WriteLine("\n=== Додаткове 1: INotificationSink (ConsoleSink / FileSink через DI) ===");
-var consoleSinkService = new OrderService(new InMemoryOrderStore(), new ConsoleSink());
-var sinkOrder = consoleSinkService.CreateOrder("CUST-202");
-consoleSinkService.AddLine(sinkOrder.Id, "SKU-201", "Роутер Wi-Fi 6", 2800m, 1);
-
-string sinkLogPath = Path.Combine(AppContext.BaseDirectory, "logs", "sink.log");
-var fileSinkService = new OrderService(new InMemoryOrderStore(), new FileSink(sinkLogPath));
-fileSinkService.CreateOrder("CUST-203");
-Console.WriteLine($"  [FileSink] Записано в: {sinkLogPath}");
-
-Console.WriteLine("\n=== Додаткове 2: Action<string> для пропущених рядків CSV ===");
-string[] csvSample =
-[
-    "type;id;name;extra",
-    "# коментар",
-    "P;P-1;Кабель;120.50",
-    "P;P-2;;50",
-    "P;P-3;Лампа;-5",
-    "X;U-1;Невідомий;1"
-];
-var importResult = DomainCsvImporter.ParseLines(
-    csvSample,
-    skipped => Console.WriteLine($"  [Пропущено] {skipped}"));
-Console.WriteLine($"  Успішно імпортовано: {importResult.Items.Count}, помилок: {importResult.Errors.Count}");
-
-static void TryDo(string title, Action action)
+static void PrintOrders(IReadOnlyList<OrderReportLine> lines)
 {
-    try
-    {
-        action();
-        Console.WriteLine($"  [!] {title}: виняток НЕ спрацював");
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"  [OK] {title}: {ex.GetType().Name} — {ex.Message}");
-    }
+    foreach (var l in lines)
+        Console.WriteLine($"  {l.OrderId,-10} {l.CustomerId,-10} {l.Status,-10} позицій: {l.LinesCount,2}  сума: {l.Total,10:F2}");
+}
+
+static void PrintGroups(IReadOnlyList<StatusSummary> groups)
+{
+    foreach (var g in groups)
+        Console.WriteLine($"  {g.Status,-10} замовлень: {g.OrdersCount,3}  сумарно: {g.TotalAmount,10:F2}");
 }

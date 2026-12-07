@@ -12,25 +12,27 @@ public sealed class Order
     public string Id { get; }
     public string CustomerId { get; }
     public OrderStatus Status { get; private set; }
+    public DateTimeOffset CreatedAt { get; }
 
     public IReadOnlyList<OrderLine> Lines => _lines.AsReadOnly();
     public decimal Total => _lines.Sum(l => l.Price * l.Quantity);
 
-    private Order(string id, string customerId, OrderStatus status)
+    private Order(string id, string customerId, OrderStatus status, DateTimeOffset createdAt)
     {
         Id = id;
         CustomerId = customerId;
         Status = status;
+        CreatedAt = createdAt;
     }
 
-    public static Order Create(string id, string customerId)
+    public static Order Create(string id, string customerId, DateTimeOffset? createdAt = null)
     {
         if (string.IsNullOrWhiteSpace(id))
             throw new ArgumentException("ID замовлення обов'язкове", nameof(id));
         if (string.IsNullOrWhiteSpace(customerId))
             throw new ArgumentException("ID клієнта обов'язкове", nameof(customerId));
 
-        return new Order(id.Trim(), customerId.Trim(), OrderStatus.Draft);
+        return new Order(id.Trim(), customerId.Trim(), OrderStatus.Draft, createdAt ?? DateTimeOffset.UtcNow);
     }
 
     public void AddLine(OrderLine line)

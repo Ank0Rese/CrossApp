@@ -1,0 +1,63 @@
+@baseUrl = http://localhost:5080
+
+### 1. Health check
+GET {{baseUrl}}/health
+
+### 2. Список замовлень із пагінацією та пошуком
+GET {{baseUrl}}/api/orders?page=1&pageSize=5&search=CUST-001
+
+### 3. Створення замовлення (очікується 201 Created + Location)
+# @name createOrder
+POST {{baseUrl}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "CUST-101",
+  "lines": [
+    { "productId": "SKU-101", "name": "Кабель UTP cat6", "price": 25.50, "quantity": 20 },
+    { "productId": "SKU-102", "name": "Конектор RJ-45", "price": 4.00, "quantity": 50 }
+  ]
+}
+
+###
+@orderId = {{createOrder.response.body.$.id}}
+
+### 4. Отримання створеного замовлення (200 OK)
+GET {{baseUrl}}/api/orders/{{orderId}}
+
+### 5. Сума замовлення (200 OK)
+GET {{baseUrl}}/api/orders/{{orderId}}/total
+
+### 6. Оновлення замовлення (200 OK)
+PUT {{baseUrl}}/api/orders/{{orderId}}
+Content-Type: application/json
+
+{
+  "customerId": "CUST-101",
+  "lines": [
+    { "productId": "SKU-101", "name": "Кабель UTP cat6 (оновлено)", "price": 30.00, "quantity": 10 }
+  ]
+}
+
+### 7. Помилка валідації (очікується 400 Bad Request + ValidationProblemDetails)
+PUT {{baseUrl}}/api/orders/{{orderId}}
+Content-Type: application/json
+
+{
+  "customerId": "",
+  "lines": [
+    { "productId": "", "name": "", "price": -5, "quantity": 0 }
+  ]
+}
+
+### 8. Підтвердження замовлення (200 OK)
+POST {{baseUrl}}/api/orders/{{orderId}}/confirm
+
+### 9. Повторне підтвердження — конфлікт доменного правила (очікується 409 Conflict)
+POST {{baseUrl}}/api/orders/{{orderId}}/confirm
+
+### 10. Видалення замовлення (204 No Content)
+DELETE {{baseUrl}}/api/orders/{{orderId}}
+
+### 11. Перевірка після видалення (очікується 404 Not Found)
+GET {{baseUrl}}/api/orders/{{orderId}}

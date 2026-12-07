@@ -136,3 +136,29 @@ Trimming видаляє класи та методи, які явно не ви�
   * **PowerShell:** `$env:CROSSAPP_DATA_PATH = "$env:TEMP\crossapp-data"; dotnet run --project src/Cli -- export`
   * **Ініціалізація локального секрету:** `dotnet user-secrets set "Integration:ApiKey" "<your-api-key>" --project src/Cli`
 
+## Minimal API, валідація, OpenAPI / Scalar (lab10)
+* **Запуск API (фіксований порт `5080`, профіль `Development`):**
+```bash
+dotnet run --project src/Api --urls http://localhost:5080
+```
+* **OpenAPI та Scalar UI (лише в `Development`):**
+  * Документ OpenAPI: `http://localhost:5080/openapi/v1.json`
+  * Інтерактивний UI: `http://localhost:5080/scalar/v1`
+* **Основні маршрути:** `GET /health`, `GET /api/orders?page=1&pageSize=20&search=...`, `GET /api/orders/{id}`, `GET /api/orders/{id}/total`, `POST /api/orders`, `PUT /api/orders/{id}`, `POST /api/orders/{id}/confirm`, `DELETE /api/orders/{id}`.
+* **Приклади `curl`:**
+```bash
+# Створення (201 Created + Location)
+curl -i -X POST http://localhost:5080/api/orders -H "Content-Type: application/json" \
+  -d '{"customerId":"CUST-101","lines":[{"productId":"SKU-101","name":"Кабель UTP cat6","price":25.50,"quantity":20}]}'
+
+# Пагінація і пошук (200 OK)
+curl -i "http://localhost:5080/api/orders?page=1&pageSize=5&search=CUST-001"
+
+# Помилка валідації (400 Bad Request + ValidationProblemDetails)
+curl -i -X POST http://localhost:5080/api/orders -H "Content-Type: application/json" \
+  -d '{"customerId":"","lines":[]}'
+
+# Неіснуючий id (404 Not Found)
+curl -i http://localhost:5080/api/orders/ORD-MISSING
+```
+* **Інтеграційні тести:** `dotnet test` (запускає `Core.Tests` і `Api.Tests` із `WebApplicationFactory`).

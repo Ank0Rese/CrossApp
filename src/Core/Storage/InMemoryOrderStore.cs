@@ -6,29 +6,59 @@ using Core.Domain;
 
 namespace Core.Storage;
 
-public sealed class InMemoryOrderStore(IEnumerable<Order>? seed = null) : IOrderStore
+public sealed class InMemoryOrderStore : IOrderStore
 {
-    private readonly Dictionary<string, Order> _items =
-        (seed ?? []).ToDictionary(o => o.Id, StringComparer.OrdinalIgnoreCase);
+    private readonly object _sync = new();
+    private readonly Dictionary<string, Order> _items = new(StringComparer.OrdinalIgnoreCase);
 
-    public IReadOnlyList<Order> List() => _items.Values.ToList();
+    public InMemoryOrderStore(IEnumerable<Order>? seed = null)
+    {
+        if (seed is null) return;
+        foreach (var order in seed)
+            _items[order.Id] = order;
+    }
 
-    public Order? GetById(string id) => _items.GetValueOrDefault(id);
+    public IReadOnlyList<Order> List()
+    {
+        lock (_sync)
+            return _items.Values.ToList();
+    }
+
+    public Order? GetById(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        lock (_sync)
+            return _items.GetValueOrDefault(id);
+    }
 
     public void Add(Order item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        if (_items.ContainsKey(item.Id))
-            throw new InvalidOperationException($"Замовлення з id={item.Id} уже існує.");
+        lock (_sync)
+        {
+            if (_items.ContainsKey(item.Id))
+                throw new DomainException($"Замовлення з id={item.Id} уже існує.");
 
-        _items.Add(item.Id, item);
+            _items[item.Id] = item;
+        }
     }
 
     public void Update(Order item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        _items[item.Id] = item;
+        lock (_sync)
+        {
+            if (!_items.ContainsKey(item.Id))
+                throw new DomainException($"Немає замовлення з id={item.Id}.");
+
+            _items[item.Id] = item;
+        }
     }
 
-    public bool Remove(string id) => _items.Remove(id);
+    public bool Remove(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        lock (_sync)
+            return _items.Remove(id);
+    }
 }

@@ -92,3 +92,9 @@ Trimming видаляє класи та методи, які явно не ви�
 * `dotnet run --project src/Cli` — режим у пам'яті (`InMemoryOrderStore`)
 * `dotnet run --project src/Cli -- --file` — файловий режим (`FileOrderStore`)
 * `dotnet run --project src/Cli -- --file --cache` — файловий режим із декоратором кешу (`CachingOrderStore`)
+
+## Доменні події, делегати та лямбди (lab06)
+* **Подія:** `OrderService.Changed` (`EventHandler<OrderChangedEventArgs>`), види змін у `OrderChangeKind` (`OrderCreated`, `LineAdded`, `OrderConfirmed`, `OrderCancelled`). Піднімається лише після успішної зміни стану.
+* **Підписники в `Cli`:** локальний метод `OnOrderChanged` (консоль + `logs/app.log`) із демонстрацією відписки `-=` та лямбда-лічильник із замиканням `(_, _) => changes++`.
+* **Делегати:** `OrderService.FindAll(Func<Order, bool>)` для фільтрації, `DomainCsvImporter.ParseLines(..., Action<string>? onSkipped)` для звіту про пропущені рядки.
+* **Порівняння `INotificationSink` vs `event`:** `INotificationSink` (`ConsoleSink`, `FileSink` у `Cli`) передається через конструктор і краще підходить для одного обов'язкового каналу виводу, тоді як `event` дозволяє довільну кількість незалежних підписників із динамічною підпискою/відпискою без зміни конструктора сервісу.

@@ -1,4 +1,7 @@
+using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using Core.Dto;
 
 namespace Core.Import;
@@ -7,29 +10,47 @@ public static class DomainCsvImporter
 {
     private const char Separator = ';';
 
-    public static ImportResult<EntityDto> Load(string path)
+    public static ImportResult<EntityDto> Load(string path, Action<string>? onSkipped = null) =>
+        ParseLines(File.ReadAllLines(path), onSkipped);
+
+    public static ImportResult<EntityDto> ParseLines(IEnumerable<string> lines, Action<string>? onSkipped = null)
     {
         var items = new List<EntityDto>();
         var errors = new List<string>();
-        string[] lines = File.ReadAllLines(path);
+        int number = 0;
 
-        for (int i = 0; i < lines.Length; i++)
+        foreach (string line in lines)
         {
-            int number = i + 1;
-            string line = lines[i];
+            number++;
 
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
+            {
+                onSkipped?.Invoke($"рядок {number}: порожній або коментар");
                 continue;
+            }
+
             if (number == 1 && line.StartsWith("type", StringComparison.OrdinalIgnoreCase))
+            {
+                onSkipped?.Invoke($"рядок {number}: заголовок таблиці");
                 continue;
+            }
 
             switch (ParseLine(line))
             {
-                case ParseProductOk p: items.Add(p.Value); break;
-                case ParseCustomerOk c: items.Add(c.Value); break;
-                case ParseFailed f: errors.Add($"рядок {number}: {f.Reason}"); break;
+                case ParseProductOk p:
+                    items.Add(p.Value);
+                    break;
+                case ParseCustomerOk c:
+                    items.Add(c.Value);
+                    break;
+                case ParseFailed f:
+                    string reason = $"рядок {number}: {f.Reason}";
+                    errors.Add(reason);
+                    onSkipped?.Invoke(reason);
+                    break;
             }
         }
+
         return new ImportResult<EntityDto>(items, errors);
     }
 
@@ -40,9 +61,9 @@ public static class DomainCsvImporter
         {
             { Length: < 3 } => new ParseFailed($"очікую щонайменше 3 колонки, отримав {parts.Length}"),
             ["P", _, "", ..] => new ParseFailed("назва товару порожня"),
-            ["P", var id, var name, var priceStr] when !decimal.TryParse(priceStr, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal price) || price < 0 
+            ["P", var id, var name, var priceStr] when !decimal.TryParse(priceStr, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal price) || price < 0
                 => new ParseFailed($"некоректна ціна '{priceStr}'"),
-            ["P", var id, var name, var priceStr] 
+            ["P", var id, var name, var priceStr]
                 => new ParseProductOk(new ProductDto(id, name, decimal.Parse(priceStr, CultureInfo.InvariantCulture))),
             ["C", _, "", ..] => new ParseFailed("ім'я клієнта порожнє"),
             ["C", var id, var name] => new ParseCustomerOk(new CustomerDto(id, name, null)),

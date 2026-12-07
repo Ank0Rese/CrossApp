@@ -1,197 +1,122 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Cli;
 using Core;
 using Core.Abstractions;
-using Core.Domain;
+using Core.Configuration;
 using Core.Reports;
 using Core.Services;
 using Core.Storage;
+using Microsoft.Extensions.Configuration;
 
-IOrderStore store = StoreFactory.Create(args);
+string envName = Environment.GetEnvironmentVariable("CROSSAPP_ENVIRONMENT") ?? "Development";
+
+// Передаємо в AddCommandLine лише пари ключ=значення, щоб прапорці --file/--cache не викликали FormatException
+string[] configArgs = args.Where(a => a.Contains('=')).ToArray();
+
+IConfigurationRoot config = new ConfigurationBuilder()
+    .SetBasePath(AppContext.BaseDirectory)
+    .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
+    .AddJsonFile($"appsettings.{envName}.json", optional: true, reloadOnChange: false)
+    .AddUserSecrets(Assembly.GetExecutingAssembly(), optional: true)
+    .AddEnvironmentVariables(prefix: "CROSSAPP_")
+    .AddCommandLine(configArgs)
+    .Build();
+
+AppOptions options = config.Get<AppOptions>() ?? new AppOptions();
+
+// Проста змінна CROSSAPP_DATA_PATH перекриває Storage:DataPath
+string? legacyDataPath = Environment.GetEnvironmentVariable("CROSSAPP_DATA_PATH");
+var storageOptions = new StorageOptions
+{
+    DataPath = string.IsNullOrWhiteSpace(legacyDataPath) ? options.Storage.DataPath : legacyDataPath,
+    FileName = options.Storage.FileName
+};
+
+string dataPath = storageOptions.ResolveFullPath(AppContext.BaseDirectory);
+string? apiKey = config["Integration:ApiKey"];
+
+Console.WriteLine($"Профіль    : {options.EnvironmentName} (лог: {options.Logging.MinimumLevel})");
+Console.WriteLine($"Валюта     : {options.Orders.Currency}");
+Console.WriteLine($"Файл даних : {dataPath}");
+Console.WriteLine(string.IsNullOrEmpty(apiKey)
+    ? "ApiKey     : не заданий"
+    : $"ApiKey     : присутній, довжина {apiKey.Length}");
+Console.WriteLine();
+
+IOrderStore store = StoreFactory.Create(args, dataPath);
 var service = new OrderService(store);
 var importer = new JsonOrderImporter();
 
-var positional = args.Where(a => !a.StartsWith("--")).ToArray();
-string command = positional.FirstOrDefault() ?? "import";
-string defaultDataPath = Path.Combine(AppContext.BaseDirectory, "data", "orders.json");
+string[] positional = args.Where(a => !a.StartsWith("--") && !a.Contains('=')).ToArray();
+string command = positional.FirstOrDefault() ?? "export";
 
-Console.WriteLine($"Сховище: {store.GetType().Name} | Команда: {command}\n");
-
-switch (command)
+try
 {
-    case "import":
-    case "import-stream":
+    switch (command)
     {
-        string path = positional.Length > 1 ? positional[1] : defaultDataPath;
-        if (positional.Length <= 1 && !File.Exists(path))
-            SeedJsonFile(path, SampleData.Orders());
-
-        await RunImportAsync(
-            service,
-            importer,
-            path,
-            streaming: command == "import-stream",
-            timeout: TimeSpan.FromSeconds(10));
-        break;
-    }
-
-    case "import-timeout":
-    {
-        string tempPath = Path.Combine(Path.GetTempPath(), $"crossapp-timeout-{Guid.NewGuid():N}.json");
-        try
+        case "export":
         {
-            var bigList = GenerateOrders(5_000);
-            SeedJsonFile(tempPath, bigList);
-            await RunImportAsync(
-                service,
-                importer,
-                tempPath,
-                streaming: false,
-                timeout: TimeSpan.FromMilliseconds(1));
+            var items = service.All();
+            if (items.Count == 0)
+                items = SampleData.Orders();
+
+            FileOrderStore.ExportToFile(dataPath, items);
+            Console.WriteLine($"Експортовано {items.Count} записів у {dataPath}.");
+            break;
         }
-        finally
+
+        case "import":
         {
-            if (File.Exists(tempPath)) File.Delete(tempPath);
+            string sourcePath = positional.Length > 1 ? positional[1] : dataPath;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cts.Cancel(); };
+            Console.CancelKeyPress += handler;
+            try
+            {
+                int added = await service.ImportAsync(importer, sourcePath, cts.Token);
+                Console.WriteLine($"Імпортовано нових записів: {added} (усього в сховищі: {service.All().Count}).");
+            }
+            finally
+            {
+                Console.CancelKeyPress -= handler;
+            }
+            break;
         }
-        break;
-    }
 
-    case "import-bad":
-    {
-        string tempPath = Path.Combine(Path.GetTempPath(), $"crossapp-bad-{Guid.NewGuid():N}.json");
-        try
-        {
-            const string badJson = """
-            [
-              {
-                "Id": "ORD-BAD1",
-                "CustomerId": "CUST-1",
-                "Status": "Draft",
-                "Lines": [
-                  { "ProductId": "SKU-1", "Name": "Брак", "Price": -15.0, "Quantity": 1 }
-                ]
-              }
-            ]
-            """;
-            await File.WriteAllTextAsync(tempPath, badJson);
-            await RunImportAsync(
-                service,
-                importer,
-                tempPath,
-                streaming: false,
-                timeout: TimeSpan.FromSeconds(5));
-        }
-        finally
-        {
-            if (File.Exists(tempPath)) File.Delete(tempPath);
-        }
-        break;
-    }
+        case "report-top":
+            foreach (var c in ReportService.TopCustomersByTotal(service.All(), 5))
+                Console.WriteLine($"  {c.CustomerId,-10} замовлень: {c.OrdersCount,2}  сума: {c.TotalAmount,10:F2} {options.Orders.Currency}");
+            break;
 
-    case "report-top":
-        foreach (var c in ReportService.TopCustomersByTotal(service.All(), 5))
-            Console.WriteLine($"  {c.CustomerId,-10} замовлень: {c.OrdersCount,2}  сума: {c.TotalAmount,10:F2}");
-        break;
+        case "report-groups":
+            foreach (var g in ReportService.ByStatus(service.All()))
+                Console.WriteLine($"  {g.Status,-10} замовлень: {g.OrdersCount,3}  сумарно: {g.TotalAmount,10:F2} {options.Orders.Currency}");
+            break;
 
-    case "report-expensive":
-        foreach (var l in ReportService.ExpensiveOrders(service.All(), 3000m))
-            Console.WriteLine($"  {l.OrderId,-10} {l.CustomerId,-10} {l.Status,-10} позицій: {l.LinesCount,2}  сума: {l.Total,10:F2}");
-        break;
+        case "report-sum":
+            var t = ReportService.Totals(service.All());
+            Console.WriteLine($"  замовлень: {t.Count}, всього: {t.Total:F2} {options.Orders.Currency}, середній чек: {t.Average:F2}, макс: {t.Max:F2}");
+            break;
 
-    case "report-groups":
-        foreach (var g in ReportService.ByStatus(service.All()))
-            Console.WriteLine($"  {g.Status,-10} замовлень: {g.OrdersCount,3}  сумарно: {g.TotalAmount,10:F2}");
-        break;
-
-    case "report-sum":
-        var t = ReportService.Totals(service.All());
-        Console.WriteLine($"  замовлень: {t.Count}, всього: {t.Total:F2}, середній чек: {t.Average:F2}, макс: {t.Max:F2}");
-        break;
-
-    default:
-        Console.WriteLine("Команди: import [path] | import-stream [path] | import-timeout | import-bad | report-top | report-expensive | report-groups | report-sum");
-        break;
-}
-
-static async Task RunImportAsync(
-    OrderService service,
-    IOrderImporter importer,
-    string path,
-    bool streaming,
-    TimeSpan timeout)
-{
-    // Додаткове 2: зв'язані токени (Ctrl+C користувача + таймаут)
-    using var userCts = new CancellationTokenSource();
-    using var timeoutCts = new CancellationTokenSource(timeout);
-    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(userCts.Token, timeoutCts.Token);
-
-    ConsoleCancelEventHandler cancelHandler = (_, e) =>
-    {
-        e.Cancel = true;
-        userCts.Cancel();
-    };
-    Console.CancelKeyPress += cancelHandler;
-
-    // Додаткове 3: IProgress<int> для відображення прогресу в консолі
-    IProgress<int> progress = new Progress<int>(value =>
-        Console.Write(streaming ? $"\rОброблено потоком: {value}   " : $"\rПрогрес імпорту: {value,3}%   "));
-
-    try
-    {
-        int added = streaming
-            ? await service.ImportStreamAsync(importer, path, linkedCts.Token, progress)
-            : await service.ImportAsync(importer, path, linkedCts.Token, progress);
-
-        Console.WriteLine();
-        Console.WriteLine($"Імпортовано нових записів: {added} (усього в сховищі: {service.All().Count})");
-    }
-    catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !userCts.IsCancellationRequested)
-    {
-        Console.WriteLine();
-        Console.WriteLine("Імпорт скасовано за таймаутом.");
-    }
-    catch (OperationCanceledException)
-    {
-        Console.WriteLine();
-        Console.WriteLine("Імпорт скасовано.");
-    }
-    catch (DomainException ex)
-    {
-        Console.WriteLine();
-        Console.WriteLine($"Дані відхилено: {ex.Message}");
-    }
-    catch (FileNotFoundException)
-    {
-        Console.WriteLine();
-        Console.WriteLine($"Файл не знайдено: {path}");
-    }
-    finally
-    {
-        Console.CancelKeyPress -= cancelHandler;
+        default:
+            Console.WriteLine("Команди: export | import [path] | report-top | report-groups | report-sum");
+            break;
     }
 }
-
-static void SeedJsonFile(string path, IReadOnlyList<Order> orders)
+catch (OperationCanceledException)
 {
-    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-    var dtos = orders.Select(o => o.ToDto()).ToList();
-    File.WriteAllText(path, JsonSerializer.Serialize(dtos, new JsonSerializerOptions { WriteIndented = true }));
+    Console.WriteLine("Операцію скасовано.");
 }
-
-static List<Order> GenerateOrders(int count)
+catch (DomainException ex)
 {
-    var list = new List<Order>(count);
-    for (int i = 0; i < count; i++)
-    {
-        var order = Order.Create($"ORD-BIG-{i:D5}", $"CUST-{(i % 20) + 1:D3}");
-        order.AddLine(OrderLine.Create($"SKU-{i % 10}", "Товар", 100m + (i % 50), 1));
-        list.Add(order);
-    }
-    return list;
+    Console.WriteLine($"Помилка даних: {ex.Message}");
+}
+catch (FileNotFoundException)
+{
+    Console.WriteLine($"Файл не знайдено: {dataPath}");
 }

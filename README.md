@@ -116,3 +116,23 @@ Trimming видаляє класи та методи, які явно не ви�
   * `dotnet run --project src/Cli -- import-stream`
   * `dotnet run --project src/Cli -- import-timeout`
   * `dotnet run --project src/Cli -- import-bad`
+
+  ## Шляхи, JSON, конфігурація та Secrets (lab09)
+* **Профілі:** `appsettings.json` (базовий профіль `Production`, рівень логу `Information`) та `appsettings.Development.json` (профіль `Development`, рівень логу `Debug`). Профіль перемикається змінною `CROSSAPP_ENVIRONMENT`.
+* **Порядок джерел конфігурації:** `appsettings.json` -> `appsettings.{Environment}.json` -> `user-secrets` -> змінні середовища (`CROSSAPP_`) -> аргументи командного рядка (`--Key=Value`); окремо `CROSSAPP_DATA_PATH` перекриває `Storage:DataPath`.
+* **Атомарний JSON:** `FileOrderStore` серіалізує дані в `CamelCase` із `UnsafeRelaxedJsonEscaping` (читабельна кирилиця без `\uXXXX`) через тимчасовий файл `.tmp` + `File.Move(..., overwrite: true)`.
+
+| Ключ конфігурації | Значення за замовчуванням | Змінна середовища (префікс `CROSSAPP_`) | Призначення |
+| :--- | :--- | :--- | :--- |
+| `EnvironmentName` | `Production` / `Development` | `CROSSAPP_EnvironmentName` | Активний профіль |
+| `Logging:MinimumLevel` | `Information` / `Debug` | `CROSSAPP_Logging__MinimumLevel` | Мінімальний рівень логування |
+| `Storage:DataPath` | `data` | `CROSSAPP_Storage__DataPath` або `CROSSAPP_DATA_PATH` | Каталог збереження даних |
+| `Storage:FileName` | `orders.json` | `CROSSAPP_Storage__FileName` | Ім'я файлу даних |
+| `Orders:Currency` | `UAH` | `CROSSAPP_Orders__Currency` | Валюта замовлень |
+| `Integration:ApiKey` | *(у `user-secrets`)* | `CROSSAPP_Integration__ApiKey` | Навчальний секрет (поза Git) |
+
+* **Приклади запуску зі змінними середовища:**
+  * **Git Bash:** `CROSSAPP_DATA_PATH=/tmp/crossapp-data dotnet run --project src/Cli -- export`
+  * **PowerShell:** `$env:CROSSAPP_DATA_PATH = "$env:TEMP\crossapp-data"; dotnet run --project src/Cli -- export`
+  * **Ініціалізація локального секрету:** `dotnet user-secrets set "Integration:ApiKey" "<your-api-key>" --project src/Cli`
+

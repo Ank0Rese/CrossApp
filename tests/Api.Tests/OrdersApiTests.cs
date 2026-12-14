@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
-using Api.Contracts;
+using Contracts.Orders;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -22,6 +22,7 @@ public sealed class OrdersApiTests
         {
             builder.UseEnvironment("Development");
             builder.UseSetting("ConnectionStrings:AppDb", $"Data Source={DbPath}");
+            builder.UseSetting("Cors:WebOrigin", "http://localhost:5090");
         }
 
         public override async ValueTask DisposeAsync()
@@ -235,5 +236,42 @@ public sealed class OrdersApiTests
             Assert.Equal(2, restored.Lines.Count);
             Assert.Equal(355m, restored.Total);
         }
+    }
+
+    [Fact]
+    public async Task GetOrders_WithServerSideSorting_ReturnsOrderedByTotal()
+    {
+        await using var factory = new SqliteApiFactory();
+        using var client = factory.CreateClient();
+
+        decimal[] totals = [500m, 150m, 1200m];
+        foreach (decimal price in totals)
+        {
+            var req = new SaveOrderRequest("CUST-SORT", [new SaveOrderLineRequest("SKU-S", "Item", price, 1)]);
+            Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/orders", req)).StatusCode);
+        }
+
+        var ascResp = await client.GetFromJsonAsync<PagedOrdersResponse>("/api/orders?sortBy=total&sortDir=asc");
+        Assert.NotNull(ascResp);
+        Assert.Equal([150m, 500m, 1200m], ascResp!.Items.Select(x => x.Total).ToArray());
+
+        var descResp = await client.GetFromJsonAsync<PagedOrdersResponse>("/api/orders?sortBy=total&sortDir=desc");
+        Assert.NotNull(descResp);
+        Assert.Equal([1200m, 500m, 150m], descResp!.Items.Select(x => x.Total).ToArray());
+    }
+
+    [Fact]
+    public async Task CorsPolicy_ReturnsAllowOriginHeader_ForConfiguredWebOrigin()
+    {
+        await using var factory = new SqliteApiFactory();
+        using var client = factory.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/orders");
+        request.Headers.Add("Origin", "http://localhost:5090");
+
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.TryGetValues("Access-Control-Allow-Origin", out var values));
+        Assert.Contains("http://localhost:5090", values);
     }
 }

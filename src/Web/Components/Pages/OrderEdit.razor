@@ -1,0 +1,323 @@
+@page "/orders/new"
+@page "/orders/{Id}"
+@rendermode InteractiveServer
+@implements IDisposable
+@using Contracts.Orders
+@using Web.Models
+@using Web.Services
+@inject OrdersApiClient Api
+@inject NavigationManager Navigation
+
+<PageTitle>@(IsEdit ? $"Редагування {Id}" : "Нове замовлення")</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="mb-0">@(IsEdit ? $"Редагування замовлення {Id}" : "Нове замовлення")</h1>
+    <a class="btn btn-outline-secondary" href="/orders">Назад до списку</a>
+</div>
+
+@if (isLoading)
+{
+    <p><em>Завантаження замовлення...</em></p>
+}
+else if (loadError is not null)
+{
+    <div class="alert alert-danger" role="alert">@loadError</div>
+}
+else
+{
+    @if (IsEdit && currentStatus is not null)
+    {
+        <div class="mb-3">
+            <span class="me-2">Статус: <strong>@currentStatus</strong></span>
+            @if (createdAt.HasValue)
+            {
+                <span class="text-muted">Створено: @createdAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span>
+            }
+        </div>
+
+        @if (currentStatus != "Draft")
+        {
+            <div class="alert alert-info">
+                Замовлення має статус <strong>@currentStatus</strong>. Спроба збереження продемонструє
+                доменну перевірку сервера (<code>409 Conflict</code>).
+            </div>
+        }
+    }
+
+    @if (submitError is not null)
+    {
+        <div class="alert alert-danger" role="alert">
+            <div class="fw-semibold">@submitError</div>
+            @if (serverErrors.Count > 0)
+            {
+                <ul class="mb-0 mt-2">
+                    @foreach (var kv in serverErrors)
+                    {
+                        @foreach (var msg in kv.Value)
+                        {
+                            <li><strong>@kv.Key</strong>: @msg</li>
+                        }
+                    }
+                </ul>
+            }
+        </div>
+    }
+
+    <EditForm EditContext="_editContext" OnSubmit="HandleSubmitAsync">
+        <DataAnnotationsValidator />
+
+        <div class="mb-3">
+            <label class="form-label">Ідентифікатор клієнта</label>
+            <InputText class="form-control" @bind-Value="model.CustomerId" placeholder="Наприклад, CUST-101" />
+            <ValidationMessage For="() => model.CustomerId" class="text-danger small" />
+            @foreach (var msg in GetServerErrors("CustomerId"))
+            {
+                <div class="text-danger small">@msg</div>
+            }
+        </div>
+
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h5 class="mb-0">Позиції замовлення</h5>
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="AddLine">
+                + Додати рядок
+            </button>
+        </div>
+
+        @foreach (var msg in GetServerErrors("Lines"))
+        {
+            <div class="text-danger small mb-2">@msg</div>
+        }
+
+        @if (model.Lines.Count == 0)
+        {
+            <div class="alert alert-warning py-2">
+                Немає жодної позиції. Додайте рядок або збережіть форму, щоб побачити серверну помилку 400.
+            </div>
+        }
+        else
+        {
+            <div class="table-responsive mb-3">
+                <table class="table table-bordered align-top">
+                    <thead>
+                        <tr>
+                            <th>Артикул (ProductId)</th>
+                            <th>Назва товару</th>
+                            <th style="width: 150px;">Ціна</th>
+                            <th style="width: 120px;">Кількість</th>
+                            <th class="text-end" style="width: 130px;">Сума</th>
+                            <th style="width: 90px;"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (int i = 0; i < model.Lines.Count; i++)
+                        {
+                            int index = i;
+                            var line = model.Lines[index];
+                            <tr>
+                                <td>
+                                    <InputText class="form-control form-control-sm" @bind-Value="line.ProductId" placeholder="SKU-101" />
+                                    @foreach (var msg in GetServerErrors($"Lines[{index}].ProductId"))
+                                    {
+                                        <div class="text-danger small">@msg</div>
+                                    }
+                                </td>
+                                <td>
+                                    <InputText class="form-control form-control-sm" @bind-Value="line.Name" placeholder="Назва товару" />
+                                    @foreach (var msg in GetServerErrors($"Lines[{index}].Name"))
+                                    {
+                                        <div class="text-danger small">@msg</div>
+                                    }
+                                </td>
+                                <td>
+                                    <InputNumber class="form-control form-control-sm" @bind-Value="line.Price" step="0.01" />
+                                    @foreach (var msg in GetServerErrors($"Lines[{index}].Price"))
+                                    {
+                                        <div class="text-danger small">@msg</div>
+                                    }
+                                </td>
+                                <td>
+                                    <InputNumber class="form-control form-control-sm" @bind-Value="line.Quantity" />
+                                    @foreach (var msg in GetServerErrors($"Lines[{index}].Quantity"))
+                                    {
+                                        <div class="text-danger small">@msg</div>
+                                    }
+                                </td>
+                                <td class="text-end align-middle fw-semibold">
+                                    @((line.Price * line.Quantity).ToString("F2"))
+                                </td>
+                                <td class="text-center align-middle">
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-danger"
+                                            @onclick="() => RemoveLine(index)">
+                                        Видалити
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <div class="form-check">
+                <input id="skipClientVal" type="checkbox" class="form-check-input" @bind="skipClientValidation" />
+                <label class="form-check-label text-muted small" for="skipClientVal">
+                    Надіслати напряму в API (перевірити серверну валідацію 400)
+                </label>
+            </div>
+            <div class="fs-5 fw-bold">
+                Разом: @model.Lines.Sum(l => l.Price * l.Quantity).ToString("F2")
+            </div>
+        </div>
+
+        <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-primary" disabled="@isSaving">
+                @(isSaving ? "Збереження..." : "Зберегти")
+            </button>
+            <a class="btn btn-outline-secondary" href="/orders">Скасувати</a>
+        </div>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public string? Id { get; set; }
+
+    private bool IsEdit => !string.IsNullOrWhiteSpace(Id);
+
+    private OrderFormModel model = new();
+    private EditContext _editContext = default!;
+    private bool isLoading;
+    private bool isSaving;
+    private bool skipClientValidation;
+
+    private string? loadError;
+    private string? submitError;
+    private string? currentStatus;
+    private DateTimeOffset? createdAt;
+    private Dictionary<string, string[]> serverErrors = new(StringComparer.OrdinalIgnoreCase);
+
+    private CancellationTokenSource? _cts;
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        _editContext = new EditContext(model);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        loadError = null;
+        submitError = null;
+        serverErrors.Clear();
+        currentStatus = null;
+        createdAt = null;
+
+        if (!IsEdit)
+        {
+            model = new OrderFormModel
+            {
+                Lines = [new OrderLineFormModel()]
+            };
+            _editContext = new EditContext(model);
+            isLoading = false;
+            return;
+        }
+
+        var ct = ResetToken();
+        isLoading = true;
+
+        try
+        {
+            var result = await Api.GetByIdAsync(Id!, ct);
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
+            if (!result.Ok || result.Data is null)
+            {
+                loadError = result.Message ?? "Не вдалося завантажити замовлення.";
+                return;
+            }
+
+            currentStatus = result.Data.Status;
+            createdAt = result.Data.CreatedAt;
+            model = OrderFormModel.FromDto(result.Data);
+            _editContext = new EditContext(model);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            if (!_disposed && !ct.IsCancellationRequested)
+                isLoading = false;
+        }
+    }
+
+    private CancellationToken ResetToken()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
+        return _cts.Token;
+    }
+
+    private void AddLine() => model.Lines.Add(new OrderLineFormModel());
+
+    private void RemoveLine(int index)
+    {
+        if (index >= 0 && index < model.Lines.Count)
+            model.Lines.RemoveAt(index);
+    }
+
+    private async Task HandleSubmitAsync()
+    {
+        submitError = null;
+        serverErrors.Clear();
+
+        if (!skipClientValidation && !_editContext.Validate())
+            return;
+
+        isSaving = true;
+        var ct = ResetToken();
+
+        try
+        {
+            var payload = model.ToRequest();
+            var result = IsEdit
+                ? await Api.UpdateAsync(Id!, payload, ct)
+                : await Api.CreateAsync(payload, ct);
+
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+
+            if (result.Ok)
+            {
+                Navigation.NavigateTo("/orders");
+                return;
+            }
+
+            submitError = result.Message ?? "Помилка збереження.";
+            if (result.Errors is not null)
+                serverErrors = new Dictionary<string, string[]>(result.Errors, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private IEnumerable<string> GetServerErrors(string fieldName) =>
+        serverErrors.TryGetValue(fieldName, out var messages) ? messages : [];
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

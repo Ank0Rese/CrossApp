@@ -170,3 +170,17 @@ curl -i http://localhost:5080/api/orders/ORD-MISSING
 * **Створення міграції:** `dotnet ef migrations add <MigrationName> --project src/Infrastructure --startup-project src/Api`
 * **Застосування міграцій:** `dotnet ef database update --project src/Infrastructure --startup-project src/Api`
 * **Скидання БД:** зупинити `src/Api`, видалити `src/Api/data/app.db` (`-wal`/`-shm`) і виконати `dotnet ef database update --project src/Infrastructure --startup-project src/Api`.
+
+## Blazor-клієнт до власного API (ЛР №12)
+
+* **Режим Blazor:** `Blazor Web App` у режимі **Interactive Server** (`@rendermode InteractiveServer`). C#-код компонентів і типізований `OrdersApiClient` виконуються на сервері `src/Web`, а оновлення DOM і події користувача передаються в браузер через SignalR.
+* **Незалежність шарів:** `src/Web` не посилається на `src/Infrastructure` і не містить рядка підключення до БД — уся робота з даними йде виключно через HTTP-контракт `src/Api`.
+* **Конфігурація:**
+  * `src/Web/appsettings.json` → `Api:BaseUrl` (`http://localhost:5080`)
+  * `src/Api/appsettings.json` → `Cors:WebOrigin` (`http://localhost:5090`)
+* **CORS:** налаштовано політику `"web"` у `src/Api` до реєстрації маршрутів (`app.UseCors("web")`). Для server-to-server запитів у режимі `InteractiveServer` браузерний CORS не блокує `HttpClient`, але політика потрібна, щоб той самий API без змін працював із Blazor WebAssembly або будь-яким іншим браузерним клієнтом із іншого origin.
+* **Спільний проєкт `src/Contracts` (додаткове 3):** винесено DTO `Contracts.Orders` для `src/Api` і `src/Web`. *Плюси:* єдине джерело правди для JSON-контракту, перевірка типів на етапі компіляції, відсутність дублювання. *Мінуси:* сильніше зв'язування клієнта й сервера під час релізу (зміна DTO вимагає спільного оновлення) та обмеженість екосистемою .NET.
+* **Запуск двох процесів:**
+  * Термінал 1 (`Api`, порт `5080`): `dotnet run --project src/Api --urls http://localhost:5080`
+  * Термінал 2 (`Web`, порт `5090`): `dotnet run --project src/Web --urls http://localhost:5090`
+  * Відкрити у браузері: `http://localhost:5090/orders` (API Scalar UI: `http://localhost:5080/scalar/v1`)

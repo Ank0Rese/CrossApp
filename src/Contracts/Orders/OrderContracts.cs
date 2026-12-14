@@ -1,6 +1,4 @@
-using Core.Domain;
-
-namespace Api.Contracts;
+namespace Contracts.Orders;
 
 public sealed record OrderLineApiDto(
     string ProductId,
@@ -14,17 +12,7 @@ public sealed record OrderResponseDto(
     string Status,
     DateTimeOffset CreatedAt,
     IReadOnlyList<OrderLineApiDto> Lines,
-    decimal Total)
-{
-    public static OrderResponseDto FromDomain(Order order) =>
-        new(
-            order.Id,
-            order.CustomerId,
-            order.Status.ToString(),
-            order.CreatedAt,
-            order.Lines.Select(l => new OrderLineApiDto(l.ProductId, l.Name, l.Price, l.Quantity)).ToList(),
-            order.Total);
-}
+    decimal Total);
 
 public sealed record OrderTotalDto(
     string OrderId,

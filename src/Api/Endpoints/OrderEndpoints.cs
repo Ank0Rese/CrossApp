@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Api.Contracts;
 using Api.Validation;
+using Contracts.Orders;
 using Core;
 using Core.Abstractions;
 using Core.Domain;
@@ -14,11 +15,13 @@ public static class OrderEndpoints
     {
         var group = app.MapGroup("/api/orders").WithTags("Orders");
 
-        // GET /api/orders?page=1&pageSize=20&search=... (Додаткове 1)
+        // GET /api/orders?page=1&pageSize=20&search=...&sortBy=createdAt&sortDir=desc
         group.MapGet("/", Ok<PagedOrdersResponse> (
             int? page,
             int? pageSize,
             string? search,
+            string? sortBy,
+            string? sortDir,
             IOrderStore store) =>
         {
             int safePage = Math.Max(page ?? 1, 1);
@@ -38,16 +41,29 @@ public static class OrderEndpoints
                         l.ProductId.Contains(term, StringComparison.OrdinalIgnoreCase)));
             }
 
-            var ordered = query
-                .OrderByDescending(o => o.CreatedAt)
-                .ThenBy(o => o.Id, StringComparer.Ordinal)
-                .ToList();
+            bool asc = string.Equals(sortDir, "asc", StringComparison.OrdinalIgnoreCase);
+            string sortKey = (sortBy ?? "createdAt").Trim().ToLowerInvariant();
 
+            IEnumerable<Order> sorted = (sortKey, asc) switch
+            {
+                ("id", true) => query.OrderBy(o => o.Id, StringComparer.Ordinal),
+                ("id", false) => query.OrderByDescending(o => o.Id, StringComparer.Ordinal),
+                ("customerid", true) => query.OrderBy(o => o.CustomerId, StringComparer.OrdinalIgnoreCase).ThenBy(o => o.Id, StringComparer.Ordinal),
+                ("customerid", false) => query.OrderByDescending(o => o.CustomerId, StringComparer.OrdinalIgnoreCase).ThenBy(o => o.Id, StringComparer.Ordinal),
+                ("status", true) => query.OrderBy(o => o.Status).ThenByDescending(o => o.CreatedAt),
+                ("status", false) => query.OrderByDescending(o => o.Status).ThenByDescending(o => o.CreatedAt),
+                ("total", true) => query.OrderBy(o => o.Total).ThenBy(o => o.Id, StringComparer.Ordinal),
+                ("total", false) => query.OrderByDescending(o => o.Total).ThenBy(o => o.Id, StringComparer.Ordinal),
+                ("createdat", true) => query.OrderBy(o => o.CreatedAt).ThenBy(o => o.Id, StringComparer.Ordinal),
+                _ => query.OrderByDescending(o => o.CreatedAt).ThenBy(o => o.Id, StringComparer.Ordinal)
+            };
+
+            var ordered = sorted.ToList();
             int total = ordered.Count;
             var items = ordered
                 .Skip((safePage - 1) * safePageSize)
                 .Take(safePageSize)
-                .Select(OrderResponseDto.FromDomain)
+                .Select(OrderContractMapper.ToResponseDto)
                 .ToList();
 
             return TypedResults.Ok(new PagedOrdersResponse(items, total, safePage, safePageSize));
@@ -56,10 +72,10 @@ public static class OrderEndpoints
         // GET /api/orders/{id}
         group.MapGet("/{id}", Results<Ok<OrderResponseDto>, NotFound> (string id, IOrderStore store) =>
             store.GetById(id) is { } found
-                ? TypedResults.Ok(OrderResponseDto.FromDomain(found))
+                ? TypedResults.Ok(found.ToResponseDto())
                 : TypedResults.NotFound());
 
-        // GET /api/orders/{id}/total (специфічний маршрут домену «Замовлення»)
+        // GET /api/orders/{id}/total
         group.MapGet("/{id}/total", Results<Ok<OrderTotalDto>, NotFound> (string id, IOrderStore store) =>
             store.GetById(id) is { } found
                 ? TypedResults.Ok(new OrderTotalDto(found.Id, found.Lines.Count, found.Total))
@@ -73,7 +89,7 @@ public static class OrderEndpoints
             string id = $"ORD-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4))}";
             var created = BuildOrder(id, request, createdAt: null);
             store.Add(created);
-            return TypedResults.Created($"/api/orders/{created.Id}", OrderResponseDto.FromDomain(created));
+            return TypedResults.Created($"/api/orders/{created.Id}", created.ToResponseDto());
         })
         .AddEndpointFilter<ValidationFilter<SaveOrderRequest>>();
 
@@ -92,12 +108,12 @@ public static class OrderEndpoints
 
             var replacement = BuildOrder(id, request, existing.CreatedAt);
             store.Update(replacement);
-            return TypedResults.Ok(OrderResponseDto.FromDomain(replacement));
+            return TypedResults.Ok(replacement.ToResponseDto());
         })
         .AddEndpointFilter<ValidationFilter<SaveOrderRequest>>()
         .ProducesProblem(StatusCodes.Status409Conflict);
 
-        // POST /api/orders/{id}/confirm (повторне підтвердження кидає DomainException -> 409 Conflict)
+        // POST /api/orders/{id}/confirm
         group.MapPost("/{id}/confirm", Results<Ok<OrderResponseDto>, NotFound> (string id, IOrderStore store) =>
         {
             var existing = store.GetById(id);
@@ -106,7 +122,7 @@ public static class OrderEndpoints
 
             existing.Confirm();
             store.Update(existing);
-            return TypedResults.Ok(OrderResponseDto.FromDomain(existing));
+            return TypedResults.Ok(existing.ToResponseDto());
         })
         .ProducesProblem(StatusCodes.Status409Conflict);
 

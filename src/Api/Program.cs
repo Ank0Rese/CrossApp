@@ -1,7 +1,7 @@
-using Api.Contracts;
 using Api.Endpoints;
 using Api.Infrastructure;
 using Api.Validation;
+using Contracts.Orders;
 using Core.Abstractions;
 using FluentValidation;
 using Infrastructure;
@@ -15,6 +15,13 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+
+var webOrigin = builder.Configuration["Cors:WebOrigin"] ?? "http://localhost:5090";
+builder.Services.AddCors(options =>
+    options.AddPolicy("web", policy =>
+        policy.WithOrigins(webOrigin)
+            .AllowAnyHeader()
+            .AllowAnyMethod()));
 
 var rawConnection = builder.Configuration.GetConnectionString("AppDb") ?? "Data Source=data/app.db";
 var csb = new SqliteConnectionStringBuilder(rawConnection);
@@ -39,6 +46,7 @@ using (var scope = app.Services.CreateScope())
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseCors("web");
 
 if (app.Environment.IsDevelopment())
 {

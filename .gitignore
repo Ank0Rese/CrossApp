@@ -483,3 +483,7 @@ $RECYCLE.BIN/
 
 # Runtime data
 data/
+
+*.db
+*.db-shm
+*.db-wal

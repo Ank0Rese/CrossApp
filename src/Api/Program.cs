@@ -2,10 +2,12 @@ using Api.Contracts;
 using Api.Endpoints;
 using Api.Infrastructure;
 using Api.Validation;
-using Core;
 using Core.Abstractions;
-using Core.Storage;
 using FluentValidation;
+using Infrastructure;
+using Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -14,10 +16,26 @@ builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 
+var rawConnection = builder.Configuration.GetConnectionString("AppDb") ?? "Data Source=data/app.db";
+var csb = new SqliteConnectionStringBuilder(rawConnection);
+if (!Path.IsPathRooted(csb.DataSource) && csb.DataSource != ":memory:")
+{
+    var fullPath = Path.Combine(builder.Environment.ContentRootPath, csb.DataSource);
+    Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+    csb.DataSource = fullPath;
+}
+
+builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(csb.ConnectionString));
+builder.Services.AddScoped<IOrderStore, EfOrderStore>();
 builder.Services.AddSingleton<IValidator<SaveOrderRequest>, SaveOrderRequestValidator>();
-builder.Services.AddSingleton<IOrderStore>(_ => new InMemoryOrderStore(SampleData.Orders()));
 
 var app = builder.Build();
+
+using (var scope = app.Services.CreateScope())
+{
+    if (app.Environment.IsDevelopment() && !EF.IsDesignTime)
+        scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
+}
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

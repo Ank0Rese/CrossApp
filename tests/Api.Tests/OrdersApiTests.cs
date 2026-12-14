@@ -2,18 +2,52 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using Api.Contracts;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
 
 namespace Api.Tests;
 
 public sealed class OrdersApiTests
 {
+    private sealed class SqliteApiFactory(string? existingDbPath = null, bool deleteOnDispose = true)
+        : WebApplicationFactory<Program>
+    {
+        public string DbPath { get; } = existingDbPath
+            ?? Path.Combine(Path.GetTempPath(), $"crossapp-api-test-{Guid.NewGuid():N}.db");
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("ConnectionStrings:AppDb", $"Data Source={DbPath}");
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            SqliteConnection.ClearAllPools();
+
+            if (!deleteOnDispose)
+                return;
+
+            TryDelete(DbPath);
+            TryDelete(DbPath + "-wal");
+            TryDelete(DbPath + "-shm");
+        }
+
+        private static void TryDelete(string path)
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
     [Fact]
     public async Task PostOrder_Returns201WithLocation_AndGetByLocationReturns200()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        await using var factory = new SqliteApiFactory();
         using var client = factory.CreateClient();
 
         var request = new SaveOrderRequest(
@@ -41,7 +75,7 @@ public sealed class OrdersApiTests
     [Fact]
     public async Task FullCrudCycle_CreateUpdateDelete_ThenGetReturns404()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        await using var factory = new SqliteApiFactory();
         using var client = factory.CreateClient();
 
         var createReq = new SaveOrderRequest(
@@ -75,7 +109,7 @@ public sealed class OrdersApiTests
     [Fact]
     public async Task PostOrder_WithInvalidData_Returns400ValidationProblem()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        await using var factory = new SqliteApiFactory();
         using var client = factory.CreateClient();
 
         var invalid = new SaveOrderRequest("", []);
@@ -91,7 +125,7 @@ public sealed class OrdersApiTests
     [Fact]
     public async Task PostOrder_WithEmptyOrMalformedJson_Returns400WithoutExceptionDetails()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        await using var factory = new SqliteApiFactory();
         using var client = factory.CreateClient();
 
         using var badContent = new StringContent(
@@ -116,7 +150,7 @@ public sealed class OrdersApiTests
     [Fact]
     public async Task ConfirmOrder_Twice_Returns409ConflictProblemDetails()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        await using var factory = new SqliteApiFactory();
         using var client = factory.CreateClient();
 
         var createReq = new SaveOrderRequest(
@@ -139,8 +173,22 @@ public sealed class OrdersApiTests
     [Fact]
     public async Task GetOrders_WithPaginationAndSearch_ReturnsExpectedSliceAndTotal()
     {
-        await using var factory = new WebApplicationFactory<Program>();
+        await using var factory = new SqliteApiFactory();
         using var client = factory.CreateClient();
+
+        for (int i = 1; i <= 3; i++)
+        {
+            var req = new SaveOrderRequest(
+                "CUST-001",
+                [new SaveOrderLineRequest($"SKU-{i}", $"Товар {i}", 100m * i, 1)]);
+            var resp = await client.PostAsJsonAsync("/api/orders", req);
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+        }
+
+        var other = new SaveOrderRequest(
+            "CUST-002",
+            [new SaveOrderLineRequest("SKU-9", "Інший товар", 500m, 1)]);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/orders", other)).StatusCode);
 
         var response = await client.GetAsync("/api/orders?page=1&pageSize=2&search=CUST-001");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -149,8 +197,43 @@ public sealed class OrdersApiTests
         Assert.NotNull(paged);
         Assert.Equal(1, paged!.Page);
         Assert.Equal(2, paged.PageSize);
-        Assert.True(paged.Total >= 2);
+        Assert.Equal(3, paged.Total);
         Assert.Equal(2, paged.Items.Count);
         Assert.All(paged.Items, item => Assert.Equal("CUST-001", item.CustomerId));
+    }
+
+    [Fact]
+    public async Task OrderPersists_AcrossHostRestarts()
+    {
+        string sharedDbPath = Path.Combine(Path.GetTempPath(), $"crossapp-persist-{Guid.NewGuid():N}.db");
+        string createdId;
+
+        await using (var firstHost = new SqliteApiFactory(sharedDbPath, deleteOnDispose: false))
+        using (var client1 = firstHost.CreateClient())
+        {
+            var req = new SaveOrderRequest(
+                "CUST-PERSIST",
+                [
+                    new SaveOrderLineRequest("SKU-A", "Кабель UTP", 25.50m, 10),
+                    new SaveOrderLineRequest("SKU-B", "Конектор RJ45", 5m, 20)
+                ]);
+
+            var postResp = await client1.PostAsJsonAsync("/api/orders", req);
+            Assert.Equal(HttpStatusCode.Created, postResp.StatusCode);
+            createdId = (await postResp.Content.ReadFromJsonAsync<OrderResponseDto>())!.Id;
+        }
+
+        await using (var secondHost = new SqliteApiFactory(sharedDbPath, deleteOnDispose: true))
+        using (var client2 = secondHost.CreateClient())
+        {
+            var getResp = await client2.GetAsync($"/api/orders/{createdId}");
+            Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+
+            var restored = await getResp.Content.ReadFromJsonAsync<OrderResponseDto>();
+            Assert.NotNull(restored);
+            Assert.Equal("CUST-PERSIST", restored!.CustomerId);
+            Assert.Equal(2, restored.Lines.Count);
+            Assert.Equal(355m, restored.Total);
+        }
     }
 }

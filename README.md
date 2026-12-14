@@ -162,3 +162,11 @@ curl -i -X POST http://localhost:5080/api/orders -H "Content-Type: application/j
 curl -i http://localhost:5080/api/orders/ORD-MISSING
 ```
 * **Інтеграційні тести:** `dotnet test` (запускає `Core.Tests` і `Api.Tests` із `WebApplicationFactory`).
+
+## Зберігання даних (EF Core + SQLite, ЛР №11)
+
+* **Рядок підключення:** `ConnectionStrings:AppDb` у `src/Api/appsettings.json` (за замовчуванням `Data Source=data/app.db`; відносний шлях розв'язується від `ContentRootPath` проєкту `src/Api`).
+* **Таблиці БД:** `Orders` (`1`) → `OrderLines` (`N`, каскадне видалення `DeleteBehavior.Cascade`) та `__EFMigrationsHistory`.
+* **Створення міграції:** `dotnet ef migrations add <MigrationName> --project src/Infrastructure --startup-project src/Api`
+* **Застосування міграцій:** `dotnet ef database update --project src/Infrastructure --startup-project src/Api`
+* **Скидання БД:** зупинити `src/Api`, видалити `src/Api/data/app.db` (`-wal`/`-shm`) і виконати `dotnet ef database update --project src/Infrastructure --startup-project src/Api`.
